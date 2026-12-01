@@ -21,6 +21,37 @@ jobs:
       - name: Run fast unit & integration tests (excludes @pytest.mark.slow)
         run: pytest -q -m "not slow" tests
 
+  docker-demo-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build demo Docker image
+        run: docker build -t raftkv-demo .
+      - name: Run container and verify /healthz, PUT, GET, and /raft/* block
+        run: |
+          docker run -d --name raftkv-smoke -e DEMO_MODE=1 -e PORT=8080 -p 8080:8080 raftkv-demo
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+          # Find leader node via /n*/status and test PUT + linearizable GET
+          LEADER=$(python3 -c "
+          import json, urllib.request
+          for nid in ('n1','n2','n3'):
+              s = json.loads(urllib.request.urlopen(f'http://127.0.0.1:8080/{nid}/status').read())
+              if s.get('role') == 'leader':
+                  print(nid); break
+          ")
+          test -n "$LEADER"
+          curl -fsS -X PUT "http://127.0.0.1:8080/$LEADER/kv/ci_key" -H "Content-Type: application/json" -d '{"value":"ci_val"}'
+          curl -fsS "http://127.0.0.1:8080/$LEADER/kv/ci_key" | grep -q "ci_val"
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/n1/raft/request_vote -d '{}')
+          test "$STATUS" = "403"
+      - name: Stop demo container
+        if: always()
+        run: docker rm -f raftkv-smoke || true
+
   nightly-chaos-and-checker:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

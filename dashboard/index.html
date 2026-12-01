@@ -16,9 +16,12 @@
   .toolbar { display:flex; flex-wrap:wrap; gap:14px; align-items:center; background:var(--card);
              border:1px solid var(--border); border-radius:12px; padding:12px 16px; margin-bottom:14px; }
   .toolbar label { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  .lat-val { min-width:46px; font-family:ui-monospace,Menlo,monospace; }
   .chaos-stats { display:flex; gap:14px; flex-wrap:wrap; font:13px/1.4 ui-monospace,Menlo,monospace;
                  margin-left:auto; align-items:center; }
   .chaos-stats span b { color:var(--text); }
+  .lost-ok { color:var(--leader); }
+  .lost-bad { color:var(--down); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; }
   .card { background:var(--card); border:2px solid var(--border); border-radius:12px; padding:14px; }
   .card.leader { border-color:var(--leader); } .card.follower { border-color:var(--follower); }
@@ -27,9 +30,12 @@
   .leader .role { color:var(--leader); } .follower .role { color:var(--follower); }
   .candidate .role { color:var(--candidate); } .down .role { color:var(--down); }
   .badge { font-size:11px; padding:1px 6px; border-radius:6px; background:rgba(226,75,74,.15); color:var(--down); }
-  .name { font-size:20px; font-weight:600; } .meta { color:var(--muted); font-size:13px; margin:6px 0 4px; }
+  .name { font-size:20px; font-weight:600; }
+  .addr { font-size:13px; color:var(--muted); }
+  .meta { color:var(--muted); font-size:13px; margin:6px 0 4px; }
   .kv-data { font:12px/1.4 ui-monospace,Menlo,monospace; color:var(--muted); margin:0 0 10px;
              max-height:60px; overflow:auto; word-break:break-all; }
+  .kv-empty { opacity:.5; }
   .btns { display:flex; gap:8px; flex-wrap:wrap; }
   button { cursor:pointer; padding:6px 12px; border-radius:8px; border:1px solid var(--border);
            background:var(--card); color:var(--text); font:inherit; font-size:13px; }
@@ -41,48 +47,59 @@
   input[type=text], input:not([type]) { padding:6px 10px; border-radius:8px; border:1px solid var(--border);
           background:var(--card); color:var(--text); font:inherit; }
   .panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; margin-top:14px; }
+  .topo-panel { margin-top:0; margin-bottom:14px; }
   .panel h2 { font-size:15px; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; }
   .legend { font-size:12px; font-weight:400; color:var(--muted); display:flex; gap:12px; flex-wrap:wrap; }
   .legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+  .dot-ae { background:#1d9e75; } .dot-rv { background:#ef9f27; } .dot-drop { background:#e24b4a; }
   #topo { width:100%; height:250px; display:block; }
-  .log-grid { display:grid; gap:10px; overflow-x:auto; }
+  .log-grid { display:grid; gap:10px; overflow-x:auto; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); }
   .log-col { min-width:170px; }
   .log-col-hdr { font-size:13px; font-weight:600; margin-bottom:6px; padding-bottom:4px; border-bottom:1px solid var(--border); }
   .log-entry { font:12px/1.35 ui-monospace,Menlo,monospace; padding:4px 7px; margin-bottom:4px; border-radius:6px;
                border-left:4px solid var(--border); background:rgba(128,128,128,.07); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .log-entry.t0 { border-left-color:#378add; } .log-entry.t1 { border-left-color:#1d9e75; }
+  .log-entry.t2 { border-left-color:#ef9f27; } .log-entry.t3 { border-left-color:#a855f7; }
+  .log-entry.t4 { border-left-color:#ec4899; } .log-entry.t5 { border-left-color:#06b6d4; }
+  .log-entry.snap { border-left-color:#888; opacity:.75; }
   .log-entry.uncommitted { opacity:.55; border-style:dashed; border-width:1px; border-left-width:4px; }
   .log-entry.missing { opacity:.28; border-style:dashed; border-width:1px; color:var(--muted); }
+  .muted { color:var(--muted); }
   #events { font:13px/1.6 ui-monospace,Menlo,monospace; max-height:220px; overflow:auto; }
   #msg { color:var(--muted); font-size:13px; min-height:20px; }
+  #demoBanner { display:none; background:rgba(239,159,39,.14); border:1px solid var(--candidate);
+                color:var(--text); border-radius:10px; padding:8px 14px; margin-bottom:14px; font-size:13px; }
+  #demoBanner.visible { display:block; }
   code { font-family:ui-monospace,Menlo,monospace; font-size:13px; }
 </style>
 </head>
 <body>
+<div id="demoBanner">Shared live demo (visible to all visitors) — crashed or isolated nodes auto-heal after 30s and data resets every few hours. Limits: 200 keys, 64B key / 1KB value.</div>
 <h1>RaftKV Cluster</h1>
 <p class="sub">Crash nodes (wipes RAM; LSM WAL + SSTables + Raft log survive on disk), inject partitions &amp; latency, or unleash Chaos Autopilot.</p>
 
 <div class="toolbar">
-  <button id="chaosBtn" class="warn" onclick="toggleChaos()">Break things (Chaos)</button>
-  <button class="ok" onclick="healAll()">Heal All</button>
+  <button id="chaosBtn" class="warn">Break things (Chaos)</button>
+  <button id="healBtn" class="ok">Heal All</button>
   <label>Network latency:
-    <input id="latSlider" type="range" min="0" max="500" step="25" value="0" oninput="onLatInput(this.value)" onchange="setLatency(this.value)">
-    <span id="latVal" style="min-width:46px;font-family:ui-monospace,Menlo,monospace">0 ms</span>
+    <input id="latSlider" type="range" min="0" max="500" step="25" value="0">
+    <span id="latVal" class="lat-val">0 ms</span>
   </label>
   <div class="chaos-stats" id="chaosStats">
     <span>Writes: <b id="stWrites">0</b></span>
     <span>Committed: <b id="stCommitted">0</b></span>
-    <span title="Acknowledged writes (HTTP 200) missing from current leader">Acked Lost: <b id="stLost" style="color:var(--leader)">0</b></span>
+    <span title="Acknowledged writes (HTTP 200) missing from current leader">Acked Lost: <b id="stLost" class="lost-ok">0</b></span>
     <span>Failovers: <b id="stFailovers">0</b></span>
   </div>
 </div>
 
-<div class="panel" style="margin-top:0; margin-bottom:14px;">
+<div class="panel topo-panel">
   <h2>
     Live Message Flow
     <span class="legend">
-      <span><i style="background:#1d9e75"></i>AppendEntries</span>
-      <span><i style="background:#ef9f27"></i>RequestVote</span>
-      <span><i style="background:#e24b4a"></i>Dropped / Partitioned</span>
+      <span><i class="dot-ae"></i>AppendEntries</span>
+      <span><i class="dot-rv"></i>RequestVote</span>
+      <span><i class="dot-drop"></i>Dropped / Partitioned</span>
     </span>
   </h2>
   <svg id="topo" viewBox="0 0 640 250"></svg>
@@ -92,9 +109,9 @@
 
 <div class="row">
   <input id="k" placeholder="key" size="12"> <input id="v" placeholder="value" size="16">
-  <button onclick="put()">Write</button>
-  <button onclick="get()">Read</button>
-  <button onclick="del()">Delete</button>
+  <button id="putBtn">Write</button>
+  <button id="getBtn">Read</button>
+  <button id="delBtn">Delete</button>
 </div>
 <div id="msg"></div>
 
@@ -108,7 +125,6 @@ let state = {};
 let discovered = false;
 const seenRpc = new Set();
 const anims = [];
-const TERM_COLORS = ["#378add", "#1d9e75", "#ef9f27", "#a855f7", "#ec4899", "#06b6d4"];
 
 // Chaos state
 let chaosOn = false;
@@ -128,10 +144,13 @@ async function j(u, opts = {}, ms = 700) {
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 async function discover() {
-  const r = await j(location.origin + "/cluster");
+  const r = await j("/cluster");
   if (r && r.body && r.body.nodes) {
     urls = Object.values(r.body.nodes).sort();
     discovered = true;
+    if (r.body.demo_mode) {
+      document.getElementById("demoBanner").classList.add("visible");
+    }
   }
 }
 
@@ -157,7 +176,6 @@ async function poll() {
     }
   });
 
-  // Track failovers & verify committed keys against current leader
   const leader = Object.values(state).find(s => s && s.role === "leader" && !s.down);
   if (leader) {
     if (lastLeaderId && lastLeaderId !== leader.id) {
@@ -176,7 +194,7 @@ async function poll() {
 
 function kvLine(kv) {
   const entries = Object.entries(kv || {});
-  if (entries.length === 0) return '<span style="opacity:.5">(empty)</span>';
+  if (entries.length === 0) return '<span class="kv-empty">(empty)</span>';
   return entries.map(([k, v]) => `${esc(k)}=${esc(JSON.stringify(v))}`).join(', ');
 }
 
@@ -188,43 +206,40 @@ function fmtCmd(cmd) {
 }
 
 function render() {
-  // Node cards
   document.getElementById("nodes").innerHTML = urls.map((u, i) => {
     const s = state[u];
-    const addr = u.replace(/^https?:\/\//, '');
+    const addr = u.startsWith("/") ? u.slice(1) : u.replace(/^https?:\/\//, '');
     if (!s) return `<div class="card down"><div class="role">unreachable</div><div class="name">${esc(addr)}</div></div>`;
     const cls = s.down ? "down" : s.role;
     const label = s.down ? "crashed" : s.role;
     const part = (s.blocked_peers || []).length > 0;
     const crashBtn = s.down
-      ? `<button class="ok" onclick="act(${i},'recover')">Recover</button>`
-      : `<button class="danger" onclick="act(${i},'crash')">Crash</button>`;
+      ? `<button class="ok" data-action="recover" data-idx="${i}">Recover</button>`
+      : `<button class="danger" data-action="crash" data-idx="${i}">Crash</button>`;
     const partBtn = part
-      ? `<button class="ok" onclick="toggleIsolate(${i},false)">Reconnect</button>`
-      : `<button class="warn" onclick="toggleIsolate(${i},true)">Isolate</button>`;
+      ? `<button class="ok" data-action="reconnect" data-idx="${i}">Reconnect</button>`
+      : `<button class="warn" data-action="isolate" data-idx="${i}">Isolate</button>`;
     const badge = part ? `<span class="badge">partitioned</span>` : "";
     return `<div class="card ${cls}"><div class="role"><span>${label}</span>${badge}</div>
-      <div class="name">${esc(s.id)} <span style="font-size:13px;color:var(--muted)">${esc(addr)}</span></div>
+      <div class="name">${esc(s.id)} <span class="addr">${esc(addr)}</span></div>
       <div class="meta">term ${s.term} · log ${s.log_length} · committed ${s.commit_index} · keys ${s.keys}</div>
       <div class="kv-data">${kvLine(s.kv)}</div>
       <div class="btns">${crashBtn}${partBtn}</div></div>`;
   }).join("");
 
-  // Side-by-side logs
   const nodes = urls.map(u => state[u]).filter(Boolean);
   const maxLog = Math.max(0, ...nodes.map(n => n.log_length || 0));
   const minLog = Math.max(1, ...nodes.map(n => (n.snapshot_index || 0) + 1));
   const startIdx = Math.min(minLog, Math.max(1, maxLog - 24));
   const logsEl = document.getElementById("logs");
-  logsEl.style.gridTemplateColumns = `repeat(${Math.max(1, nodes.length)}, minmax(170px, 1fr))`;
   if (maxLog === 0) {
-    logsEl.innerHTML = `<code style="color:var(--muted)">(no log entries yet — write a key above)</code>`;
+    logsEl.innerHTML = `<code class="muted">(no log entries yet — write a key above)</code>`;
   } else {
     logsEl.innerHTML = nodes.map(n => {
       const snap = n.snapshot_index || 0;
       const items = [];
       if (snap > 0) {
-        items.push(`<div class="log-entry" style="border-left-color:#888;opacity:.75">#1..#${snap} (snapshotted)</div>`);
+        items.push(`<div class="log-entry snap">#1..#${snap} (snapshotted)</div>`);
       }
       for (let idx = Math.max(snap + 1, startIdx); idx <= maxLog; idx++) {
         const entry = (n.log || [])[idx - snap - 1];
@@ -232,28 +247,25 @@ function render() {
           items.push(`<div class="log-entry missing">#${idx} (missing)</div>`);
         } else {
           const committed = idx <= n.commit_index;
-          const color = TERM_COLORS[entry.term % TERM_COLORS.length];
-          items.push(`<div class="log-entry ${committed ? '' : 'uncommitted'}" style="border-left-color:${color}" title="term ${entry.term}">#${idx} T${entry.term} ${esc(fmtCmd(entry.cmd))}</div>`);
+          const tcls = "t" + (entry.term % 6);
+          items.push(`<div class="log-entry ${tcls} ${committed ? '' : 'uncommitted'}" title="term ${entry.term}">#${idx} T${entry.term} ${esc(fmtCmd(entry.cmd))}</div>`);
         }
       }
       return `<div class="log-col"><div class="log-col-hdr">${esc(n.id)} (${n.down ? 'crashed' : n.role})</div>${items.join("")}</div>`;
     }).join("");
   }
 
-  // Leader KV
   const leader = Object.values(state).find(s => s && s.role === "leader" && !s.down);
   document.getElementById("data").innerHTML = leader && Object.keys(leader.kv).length
     ? Object.entries(leader.kv).map(([k, v]) => `<code>${esc(k)} = ${esc(JSON.stringify(v))}</code>`).join("<br>")
     : "<code>(empty or no leader)</code>";
 
-  // Events
   const ev = Object.values(state).filter(Boolean).flatMap(s => s.events)
     .sort((a, b) => b.t - a.t).slice(0, 30);
   document.getElementById("events").innerHTML = ev.map(e =>
     `${new Date(e.t * 1000).toLocaleTimeString()}  [${esc(e.node)}] ${esc(e.msg)}`).join("<br>");
 }
 
-// SVG Topology & Animation Loop
 function nodePositions(nodes) {
   const cx = 320, cy = 128, rx = 190, ry = 82;
   const pos = {};
@@ -272,7 +284,6 @@ function drawTopo(now) {
   const roleColor = r => r === "leader" ? "#1d9e75" : r === "candidate" ? "#ef9f27" : "#378add";
 
   let html = "";
-  // Links between pairs
   for (let i = 0; i < nodes.length; i++) {
     for (let k = i + 1; k < nodes.length; k++) {
       const a = nodes[i], b = nodes[k];
@@ -288,7 +299,6 @@ function drawTopo(now) {
     }
   }
 
-  // Active RPC animations
   for (let i = anims.length - 1; i >= 0; i--) {
     const a = anims[i];
     const p = (now - a.start) / a.dur;
@@ -310,7 +320,6 @@ function drawTopo(now) {
     }
   }
 
-  // Node circles
   for (const n of nodes) {
     const { x, y } = pos[n.id];
     const fill = n.down ? "#e24b4a" : roleColor(n.role);
@@ -325,7 +334,6 @@ function drawTopo(now) {
 }
 requestAnimationFrame(drawTopo);
 
-// Actions
 async function act(i, what) { await j(urls[i] + "/admin/" + what, { method: "POST" }); poll(); }
 async function toggleIsolate(i, isolate) {
   await j(urls[i] + "/admin/partition", {
@@ -350,13 +358,12 @@ async function setLatency(v) {
   })));
 }
 
-// Chaos Autopilot
 function renderStats() {
   document.getElementById("stWrites").textContent = stats.writes;
   document.getElementById("stCommitted").textContent = stats.committed;
   const lostEl = document.getElementById("stLost");
   lostEl.textContent = stats.lost;
-  lostEl.style.color = stats.lost > 0 ? "var(--down)" : "var(--leader)";
+  lostEl.className = stats.lost > 0 ? "lost-bad" : "lost-ok";
   document.getElementById("stFailovers").textContent = stats.failovers;
 }
 
@@ -397,7 +404,6 @@ async function chaosFault() {
   const idx = Math.floor(Math.random() * urls.length);
   const s = state[urls[idx]];
   const downCount = urls.filter(u => state[u] && (state[u].down || (state[u].blocked_peers || []).length > 0)).length;
-  // Keep majority healthy often enough so writes commit, or heal if too broken
   if (downCount >= Math.ceil(urls.length / 2)) {
     await healAll();
     return;
@@ -413,7 +419,6 @@ async function chaosFault() {
   }
 }
 
-// Client KV controls
 function leaderUrl() {
   return urls.find(u => state[u] && state[u].role === "leader" && !state[u].down);
 }
@@ -454,6 +459,24 @@ async function del() {
   }
   poll();
 }
+
+document.getElementById("chaosBtn").addEventListener("click", toggleChaos);
+document.getElementById("healBtn").addEventListener("click", healAll);
+document.getElementById("latSlider").addEventListener("input", e => onLatInput(e.target.value));
+document.getElementById("latSlider").addEventListener("change", e => setLatency(e.target.value));
+document.getElementById("putBtn").addEventListener("click", put);
+document.getElementById("getBtn").addEventListener("click", get);
+document.getElementById("delBtn").addEventListener("click", del);
+document.getElementById("nodes").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  const idx = Number(btn.dataset.idx);
+  const action = btn.dataset.action;
+  if (action === "crash" || action === "recover") act(idx, action);
+  else if (action === "isolate") toggleIsolate(idx, true);
+  else if (action === "reconnect") toggleIsolate(idx, false);
+});
+
 setInterval(poll, 280); poll();
 </script>
 </body>

@@ -1,6 +1,7 @@
 services:
   n1:
     build: .
+    entrypoint: ["python", "-m", "raftkv.server"]
     command: ["--id", "n1", "--host", "0.0.0.0", "--port", "8001", "--peers", "n2=http://n2:8002,n3=http://n3:8003", "--data-dir", "/data"]
     ports:
       - "8001:8001"
@@ -9,6 +10,7 @@ services:
 
   n2:
     build: .
+    entrypoint: ["python", "-m", "raftkv.server"]
     command: ["--id", "n2", "--host", "0.0.0.0", "--port", "8002", "--peers", "n1=http://n1:8001,n3=http://n3:8003", "--data-dir", "/data"]
     ports:
       - "8002:8002"
@@ -17,6 +19,7 @@ services:
 
   n3:
     build: .
+    entrypoint: ["python", "-m", "raftkv.server"]
     command: ["--id", "n3", "--host", "0.0.0.0", "--port", "8003", "--peers", "n1=http://n1:8001,n2=http://n2:8002", "--data-dir", "/data"]
     ports:
       - "8003:8003"
