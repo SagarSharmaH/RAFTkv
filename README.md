@@ -1,5 +1,6 @@
 # RaftKV
 
+Live demo: https://raftkv-664s.onrender.com/ (free tier, may take about a minute to wake)
 A fault-tolerant distributed key-value store built from scratch in Python (`asyncio` + `aiohttp`). Implements **Raft consensus** (leader election, log replication, majority commit §5.4.2, §6.4 `ReadIndex` linearizable reads, §7 snapshots & `InstallSnapshot`), an **append-only Raft log (`raft.log`) + group commit**, an **LSM-tree storage engine** (WAL, sorted memtable, immutable SSTables with sparse index & Bloom filters, compaction), a **live visual dashboard**, and a **per-key linearizability checker**.
 
 ## Run Locally
