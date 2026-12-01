@@ -1,0 +1,29 @@
+services:
+  n1:
+    build: .
+    command: ["--id", "n1", "--host", "0.0.0.0", "--port", "8001", "--peers", "n2=http://n2:8002,n3=http://n3:8003", "--data-dir", "/data"]
+    ports:
+      - "8001:8001"
+    volumes:
+      - n1_data:/data
+
+  n2:
+    build: .
+    command: ["--id", "n2", "--host", "0.0.0.0", "--port", "8002", "--peers", "n1=http://n1:8001,n3=http://n3:8003", "--data-dir", "/data"]
+    ports:
+      - "8002:8002"
+    volumes:
+      - n2_data:/data
+
+  n3:
+    build: .
+    command: ["--id", "n3", "--host", "0.0.0.0", "--port", "8003", "--peers", "n1=http://n1:8001,n2=http://n2:8002", "--data-dir", "/data"]
+    ports:
+      - "8003:8003"
+    volumes:
+      - n3_data:/data
+
+volumes:
+  n1_data:
+  n2_data:
+  n3_data:

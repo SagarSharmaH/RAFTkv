@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RaftKV Dashboard</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --text:#1a1a1a; --muted:#6b6b6b; --border:#ddd;
+          --leader:#1d9e75; --follower:#378add; --candidate:#ef9f27; --down:#e24b4a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161616; --card:#222; --text:#eee; --muted:#9a9a9a; --border:#383838; } }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--text);
+         font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; max-width:1160px; margin-inline:auto; }
+  h1 { font-size:22px; margin:0 0 4px; } p.sub { color:var(--muted); margin:0 0 16px; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:14px; align-items:center; background:var(--card);
+             border:1px solid var(--border); border-radius:12px; padding:12px 16px; margin-bottom:14px; }
+  .toolbar label { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  .chaos-stats { display:flex; gap:14px; flex-wrap:wrap; font:13px/1.4 ui-monospace,Menlo,monospace;
+                 margin-left:auto; align-items:center; }
+  .chaos-stats span b { color:var(--text); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; }
+  .card { background:var(--card); border:2px solid var(--border); border-radius:12px; padding:14px; }
+  .card.leader { border-color:var(--leader); } .card.follower { border-color:var(--follower); }
+  .card.candidate { border-color:var(--candidate); } .card.down { border-color:var(--down); opacity:.75; }
+  .role { font-weight:600; text-transform:uppercase; font-size:12px; letter-spacing:.06em; display:flex; justify-content:space-between; }
+  .leader .role { color:var(--leader); } .follower .role { color:var(--follower); }
+  .candidate .role { color:var(--candidate); } .down .role { color:var(--down); }
+  .badge { font-size:11px; padding:1px 6px; border-radius:6px; background:rgba(226,75,74,.15); color:var(--down); }
+  .name { font-size:20px; font-weight:600; } .meta { color:var(--muted); font-size:13px; margin:6px 0 4px; }
+  .kv-data { font:12px/1.4 ui-monospace,Menlo,monospace; color:var(--muted); margin:0 0 10px;
+             max-height:60px; overflow:auto; word-break:break-all; }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; }
+  button { cursor:pointer; padding:6px 12px; border-radius:8px; border:1px solid var(--border);
+           background:var(--card); color:var(--text); font:inherit; font-size:13px; }
+  button.danger { border-color:var(--down); color:var(--down); }
+  button.ok { border-color:var(--leader); color:var(--leader); }
+  button.warn { border-color:var(--candidate); color:var(--candidate); }
+  button.active-chaos { background:var(--down); color:#fff; border-color:var(--down); font-weight:600; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin:16px 0 8px; }
+  input[type=text], input:not([type]) { padding:6px 10px; border-radius:8px; border:1px solid var(--border);
+          background:var(--card); color:var(--text); font:inherit; }
+  .panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; margin-top:14px; }
+  .panel h2 { font-size:15px; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; }
+  .legend { font-size:12px; font-weight:400; color:var(--muted); display:flex; gap:12px; flex-wrap:wrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+  #topo { width:100%; height:250px; display:block; }
+  .log-grid { display:grid; gap:10px; overflow-x:auto; }
+  .log-col { min-width:170px; }
+  .log-col-hdr { font-size:13px; font-weight:600; margin-bottom:6px; padding-bottom:4px; border-bottom:1px solid var(--border); }
+  .log-entry { font:12px/1.35 ui-monospace,Menlo,monospace; padding:4px 7px; margin-bottom:4px; border-radius:6px;
+               border-left:4px solid var(--border); background:rgba(128,128,128,.07); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .log-entry.uncommitted { opacity:.55; border-style:dashed; border-width:1px; border-left-width:4px; }
+  .log-entry.missing { opacity:.28; border-style:dashed; border-width:1px; color:var(--muted); }
+  #events { font:13px/1.6 ui-monospace,Menlo,monospace; max-height:220px; overflow:auto; }
+  #msg { color:var(--muted); font-size:13px; min-height:20px; }
+  code { font-family:ui-monospace,Menlo,monospace; font-size:13px; }
+</style>
+</head>
+<body>
+<h1>RaftKV Cluster</h1>
+<p class="sub">Crash nodes (wipes RAM; LSM WAL + SSTables + Raft log survive on disk), inject partitions &amp; latency, or unleash Chaos Autopilot.</p>
+
+<div class="toolbar">
+  <button id="chaosBtn" class="warn" onclick="toggleChaos()">Break things (Chaos)</button>
+  <button class="ok" onclick="healAll()">Heal All</button>
+  <label>Network latency:
+    <input id="latSlider" type="range" min="0" max="500" step="25" value="0" oninput="onLatInput(this.value)" onchange="setLatency(this.value)">
+    <span id="latVal" style="min-width:46px;font-family:ui-monospace,Menlo,monospace">0 ms</span>
+  </label>
+  <div class="chaos-stats" id="chaosStats">
+    <span>Writes: <b id="stWrites">0</b></span>
+    <span>Committed: <b id="stCommitted">0</b></span>
+    <span title="Acknowledged writes (HTTP 200) missing from current leader">Acked Lost: <b id="stLost" style="color:var(--leader)">0</b></span>
+    <span>Failovers: <b id="stFailovers">0</b></span>
+  </div>
+</div>
+
+<div class="panel" style="margin-top:0; margin-bottom:14px;">
+  <h2>
+    Live Message Flow
+    <span class="legend">
+      <span><i style="background:#1d9e75"></i>AppendEntries</span>
+      <span><i style="background:#ef9f27"></i>RequestVote</span>
+      <span><i style="background:#e24b4a"></i>Dropped / Partitioned</span>
+    </span>
+  </h2>
+  <svg id="topo" viewBox="0 0 640 250"></svg>
+</div>
+
+<div class="grid" id="nodes"></div>
+
+<div class="row">
+  <input id="k" placeholder="key" size="12"> <input id="v" placeholder="value" size="16">
+  <button onclick="put()">Write</button>
+  <button onclick="get()">Read</button>
+  <button onclick="del()">Delete</button>
+</div>
+<div id="msg"></div>
+
+<div class="panel"><h2>Side-by-Side Replicated Logs <span class="legend">solid = committed · dashed = uncommitted</span></h2><div id="logs" class="log-grid"></div></div>
+<div class="panel"><h2>Committed data (as seen by the leader)</h2><div id="data"><code>-</code></div></div>
+<div class="panel"><h2>Cluster events</h2><div id="events"></div></div>
+
+<script>
+let urls = [];
+let state = {};
+let discovered = false;
+const seenRpc = new Set();
+const anims = [];
+const TERM_COLORS = ["#378add", "#1d9e75", "#ef9f27", "#a855f7", "#ec4899", "#06b6d4"];
+
+// Chaos state
+let chaosOn = false;
+let chaosWriteTimer = null;
+let chaosFaultTimer = null;
+let chaosSeq = 0;
+let expectedKV = {};
+let lastLeaderId = null;
+let stats = { writes: 0, committed: 0, lost: 0, failovers: 0 };
+
+async function j(u, opts = {}, ms = 700) {
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
+  try { const r = await fetch(u, { ...opts, signal: c.signal });
+        return { status: r.status, body: await r.json().catch(() => ({})) }; }
+  catch { return null; } finally { clearTimeout(t); }
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function discover() {
+  const r = await j(location.origin + "/cluster");
+  if (r && r.body && r.body.nodes) {
+    urls = Object.values(r.body.nodes).sort();
+    discovered = true;
+  }
+}
+
+async function poll() {
+  if (!discovered) await discover();
+  if (urls.length === 0) return;
+  const res = await Promise.all(urls.map(u => j(u + "/status")));
+  state = {};
+  const now = performance.now();
+  urls.forEach((u, i) => {
+    const s = res[i] ? res[i].body : null;
+    state[u] = s;
+    if (s && s.rpc_events) {
+      for (const e of s.rpc_events) {
+        if (!seenRpc.has(e.id)) {
+          seenRpc.add(e.id);
+          if (seenRpc.size > 400) { const first = seenRpc.values().next().value; seenRpc.delete(first); }
+          if (Date.now() / 1000 - e.t < 2.5) {
+            anims.push({ ...e, start: now, dur: e.hb ? 240 : 420 });
+          }
+        }
+      }
+    }
+  });
+
+  // Track failovers & verify committed keys against current leader
+  const leader = Object.values(state).find(s => s && s.role === "leader" && !s.down);
+  if (leader) {
+    if (lastLeaderId && lastLeaderId !== leader.id) {
+      stats.failovers++;
+    }
+    lastLeaderId = leader.id;
+    let lost = 0;
+    for (const [k, v] of Object.entries(expectedKV)) {
+      if (leader.kv[k] !== v) lost++;
+    }
+    stats.lost = lost;
+  }
+  renderStats();
+  render();
+}
+
+function kvLine(kv) {
+  const entries = Object.entries(kv || {});
+  if (entries.length === 0) return '<span style="opacity:.5">(empty)</span>';
+  return entries.map(([k, v]) => `${esc(k)}=${esc(JSON.stringify(v))}`).join(', ');
+}
+
+function fmtCmd(cmd) {
+  if (!cmd) return "no-op";
+  if (cmd.op === "set") return `set ${cmd.key}=${JSON.stringify(cmd.value)}`;
+  if (cmd.op === "delete") return `del ${cmd.key}`;
+  return JSON.stringify(cmd);
+}
+
+function render() {
+  // Node cards
+  document.getElementById("nodes").innerHTML = urls.map((u, i) => {
+    const s = state[u];
+    const addr = u.replace(/^https?:\/\//, '');
+    if (!s) return `<div class="card down"><div class="role">unreachable</div><div class="name">${esc(addr)}</div></div>`;
+    const cls = s.down ? "down" : s.role;
+    const label = s.down ? "crashed" : s.role;
+    const part = (s.blocked_peers || []).length > 0;
+    const crashBtn = s.down
+      ? `<button class="ok" onclick="act(${i},'recover')">Recover</button>`
+      : `<button class="danger" onclick="act(${i},'crash')">Crash</button>`;
+    const partBtn = part
+      ? `<button class="ok" onclick="toggleIsolate(${i},false)">Reconnect</button>`
+      : `<button class="warn" onclick="toggleIsolate(${i},true)">Isolate</button>`;
+    const badge = part ? `<span class="badge">partitioned</span>` : "";
+    return `<div class="card ${cls}"><div class="role"><span>${label}</span>${badge}</div>
+      <div class="name">${esc(s.id)} <span style="font-size:13px;color:var(--muted)">${esc(addr)}</span></div>
+      <div class="meta">term ${s.term} · log ${s.log_length} · committed ${s.commit_index} · keys ${s.keys}</div>
+      <div class="kv-data">${kvLine(s.kv)}</div>
+      <div class="btns">${crashBtn}${partBtn}</div></div>`;
+  }).join("");
+
+  // Side-by-side logs
+  const nodes = urls.map(u => state[u]).filter(Boolean);
+  const maxLog = Math.max(0, ...nodes.map(n => n.log_length || 0));
+  const minLog = Math.max(1, ...nodes.map(n => (n.snapshot_index || 0) + 1));
+  const startIdx = Math.min(minLog, Math.max(1, maxLog - 24));
+  const logsEl = document.getElementById("logs");
+  logsEl.style.gridTemplateColumns = `repeat(${Math.max(1, nodes.length)}, minmax(170px, 1fr))`;
+  if (maxLog === 0) {
+    logsEl.innerHTML = `<code style="color:var(--muted)">(no log entries yet — write a key above)</code>`;
+  } else {
+    logsEl.innerHTML = nodes.map(n => {
+      const snap = n.snapshot_index || 0;
+      const items = [];
+      if (snap > 0) {
+        items.push(`<div class="log-entry" style="border-left-color:#888;opacity:.75">#1..#${snap} (snapshotted)</div>`);
+      }
+      for (let idx = Math.max(snap + 1, startIdx); idx <= maxLog; idx++) {
+        const entry = (n.log || [])[idx - snap - 1];
+        if (!entry) {
+          items.push(`<div class="log-entry missing">#${idx} (missing)</div>`);
+        } else {
+          const committed = idx <= n.commit_index;
+          const color = TERM_COLORS[entry.term % TERM_COLORS.length];
+          items.push(`<div class="log-entry ${committed ? '' : 'uncommitted'}" style="border-left-color:${color}" title="term ${entry.term}">#${idx} T${entry.term} ${esc(fmtCmd(entry.cmd))}</div>`);
+        }
+      }
+      return `<div class="log-col"><div class="log-col-hdr">${esc(n.id)} (${n.down ? 'crashed' : n.role})</div>${items.join("")}</div>`;
+    }).join("");
+  }
+
+  // Leader KV
+  const leader = Object.values(state).find(s => s && s.role === "leader" && !s.down);
+  document.getElementById("data").innerHTML = leader && Object.keys(leader.kv).length
+    ? Object.entries(leader.kv).map(([k, v]) => `<code>${esc(k)} = ${esc(JSON.stringify(v))}</code>`).join("<br>")
+    : "<code>(empty or no leader)</code>";
+
+  // Events
+  const ev = Object.values(state).filter(Boolean).flatMap(s => s.events)
+    .sort((a, b) => b.t - a.t).slice(0, 30);
+  document.getElementById("events").innerHTML = ev.map(e =>
+    `${new Date(e.t * 1000).toLocaleTimeString()}  [${esc(e.node)}] ${esc(e.msg)}`).join("<br>");
+}
+
+// SVG Topology & Animation Loop
+function nodePositions(nodes) {
+  const cx = 320, cy = 128, rx = 190, ry = 82;
+  const pos = {};
+  nodes.forEach((n, i) => {
+    const angle = -Math.PI / 2 + (2 * Math.PI * i) / nodes.length;
+    pos[n.id] = { x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle), node: n };
+  });
+  return pos;
+}
+
+function drawTopo(now) {
+  const svg = document.getElementById("topo");
+  const nodes = urls.map(u => state[u]).filter(Boolean);
+  if (nodes.length === 0) { requestAnimationFrame(drawTopo); return; }
+  const pos = nodePositions(nodes);
+  const roleColor = r => r === "leader" ? "#1d9e75" : r === "candidate" ? "#ef9f27" : "#378add";
+
+  let html = "";
+  // Links between pairs
+  for (let i = 0; i < nodes.length; i++) {
+    for (let k = i + 1; k < nodes.length; k++) {
+      const a = nodes[i], b = nodes[k];
+      const pa = pos[a.id], pb = pos[b.id];
+      const blocked = (a.blocked_peers || []).includes(b.id) || (b.blocked_peers || []).includes(a.id);
+      if (blocked) {
+        html += `<line x1="${pa.x}" y1="${pa.y}" x2="${pb.x}" y2="${pb.y}" stroke="#e24b4a" stroke-width="2" stroke-dasharray="6,5" opacity="0.7"/>`;
+        const mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2;
+        html += `<circle cx="${mx}" cy="${my}" r="9" fill="#e24b4a"/><text x="${mx}" y="${my + 4}" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">✕</text>`;
+      } else {
+        html += `<line x1="${pa.x}" y1="${pa.y}" x2="${pb.x}" y2="${pb.y}" stroke="currentColor" stroke-opacity="0.16" stroke-width="2"/>`;
+      }
+    }
+  }
+
+  // Active RPC animations
+  for (let i = anims.length - 1; i >= 0; i--) {
+    const a = anims[i];
+    const p = (now - a.start) / a.dur;
+    if (p >= 1) { anims.splice(i, 1); continue; }
+    const from = pos[a.from], to = pos[a.to];
+    if (!from || !to) continue;
+    const isDrop = a.status === "dropped" || a.status === "rejected";
+    const frac = isDrop ? Math.min(0.55, p * 0.7) : p;
+    const x = from.x + (to.x - from.x) * frac;
+    const y = from.y + (to.y - from.y) * frac;
+    const col = isDrop ? "#e24b4a" : (a.type === "request_vote" ? "#ef9f27" : "#1d9e75");
+    const op = isDrop && p > 0.6 ? (1 - p) * 2.5 : 0.95;
+    if (a.hb && !isDrop) {
+      html += `<circle cx="${x}" cy="${y}" r="4.5" fill="${col}" opacity="${op * 0.75}"/>`;
+    } else {
+      const lbl = isDrop ? "✕" : (a.type === "request_vote" ? "RV" : "AE");
+      html += `<circle cx="${x}" cy="${y}" r="10" fill="${col}" opacity="${op}"/>`;
+      html += `<text x="${x}" y="${y + 3.5}" text-anchor="middle" fill="#fff" font-size="9" font-weight="700" opacity="${op}">${lbl}</text>`;
+    }
+  }
+
+  // Node circles
+  for (const n of nodes) {
+    const { x, y } = pos[n.id];
+    const fill = n.down ? "#e24b4a" : roleColor(n.role);
+    html += `<g opacity="${n.down ? 0.55 : 1}">
+      <circle cx="${x}" cy="${y}" r="28" fill="var(--card)" stroke="${fill}" stroke-width="3.5"/>
+      <text x="${x}" y="${y - 2}" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="700">${esc(n.id)}</text>
+      <text x="${x}" y="${y + 13}" text-anchor="middle" fill="${fill}" font-size="10" font-weight="600">${n.down ? "CRASHED" : n.role.toUpperCase()} T${n.term}</text>
+    </g>`;
+  }
+  svg.innerHTML = html;
+  requestAnimationFrame(drawTopo);
+}
+requestAnimationFrame(drawTopo);
+
+// Actions
+async function act(i, what) { await j(urls[i] + "/admin/" + what, { method: "POST" }); poll(); }
+async function toggleIsolate(i, isolate) {
+  await j(urls[i] + "/admin/partition", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ isolate })
+  });
+  poll();
+}
+async function healAll() {
+  await Promise.all(urls.flatMap(u => [
+    j(u + "/admin/recover", { method: "POST" }),
+    j(u + "/admin/partition", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isolate: false }) })
+  ]));
+  poll();
+}
+function onLatInput(v) { document.getElementById("latVal").textContent = v + " ms"; }
+async function setLatency(v) {
+  onLatInput(v);
+  await Promise.all(urls.map(u => j(u + "/admin/latency", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ms: Number(v) })
+  })));
+}
+
+// Chaos Autopilot
+function renderStats() {
+  document.getElementById("stWrites").textContent = stats.writes;
+  document.getElementById("stCommitted").textContent = stats.committed;
+  const lostEl = document.getElementById("stLost");
+  lostEl.textContent = stats.lost;
+  lostEl.style.color = stats.lost > 0 ? "var(--down)" : "var(--leader)";
+  document.getElementById("stFailovers").textContent = stats.failovers;
+}
+
+function toggleChaos() {
+  chaosOn = !chaosOn;
+  const btn = document.getElementById("chaosBtn");
+  btn.textContent = chaosOn ? "Stop Chaos" : "Break things (Chaos)";
+  btn.className = chaosOn ? "active-chaos" : "warn";
+  if (chaosOn) {
+    chaosWriteTimer = setInterval(chaosWrite, 1400);
+    chaosFaultTimer = setInterval(chaosFault, 4200);
+  } else {
+    clearInterval(chaosWriteTimer);
+    clearInterval(chaosFaultTimer);
+  }
+}
+
+async function chaosWrite() {
+  const u = leaderUrl();
+  if (!u) return;
+  chaosSeq++;
+  const key = "c" + (chaosSeq % 12 + 1);
+  const val = "v" + chaosSeq;
+  stats.writes++;
+  const r = await j(u + "/kv/" + key, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value: val })
+  }, 3500);
+  if (r && r.status === 200) {
+    stats.committed++;
+    expectedKV[key] = val;
+  }
+  renderStats();
+}
+
+async function chaosFault() {
+  if (urls.length === 0) return;
+  const idx = Math.floor(Math.random() * urls.length);
+  const s = state[urls[idx]];
+  const downCount = urls.filter(u => state[u] && (state[u].down || (state[u].blocked_peers || []).length > 0)).length;
+  // Keep majority healthy often enough so writes commit, or heal if too broken
+  if (downCount >= Math.ceil(urls.length / 2)) {
+    await healAll();
+    return;
+  }
+  if (s && s.down) {
+    await act(idx, "recover");
+  } else if (s && (s.blocked_peers || []).length > 0) {
+    await toggleIsolate(idx, false);
+  } else if (Math.random() < 0.5) {
+    await act(idx, "crash");
+  } else {
+    await toggleIsolate(idx, true);
+  }
+}
+
+// Client KV controls
+function leaderUrl() {
+  return urls.find(u => state[u] && state[u].role === "leader" && !state[u].down);
+}
+function say(t) { document.getElementById("msg").textContent = t; }
+async function put() {
+  const u = leaderUrl(); const k = document.getElementById("k").value.trim();
+  if (!u) return say("No leader right now. Wait for an election."); if (!k) return say("Enter a key.");
+  const r = await j(u + "/kv/" + encodeURIComponent(k), { method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value: document.getElementById("v").value }) }, 4000);
+  if (r && r.status === 200) {
+    expectedKV[k] = document.getElementById("v").value;
+    document.getElementById("k").value = "";
+    document.getElementById("v").value = "";
+    say("Committed by a majority.");
+  } else {
+    say("Write failed: " + (r ? r.body.error : "no response"));
+  }
+  poll();
+}
+async function get() {
+  const u = leaderUrl(); const k = document.getElementById("k").value.trim();
+  if (!u || !k) return say("Need a leader and a key.");
+  const r = await j(u + "/kv/" + encodeURIComponent(k));
+  say(r && r.status === 200 ? `${k} = ${JSON.stringify(r.body.value)}` : "Not found.");
+}
+async function del() {
+  const u = leaderUrl(); const k = document.getElementById("k").value.trim();
+  if (!u || !k) return say("Need a leader and a key.");
+  const r = await j(u + "/kv/" + encodeURIComponent(k), { method: "DELETE" }, 4000);
+  if (r && r.status === 200) {
+    delete expectedKV[k];
+    document.getElementById("k").value = "";
+    document.getElementById("v").value = "";
+    say("Deleted.");
+  } else {
+    say("Delete failed.");
+  }
+  poll();
+}
+setInterval(poll, 280); poll();
+</script>
+</body>
+</html>
