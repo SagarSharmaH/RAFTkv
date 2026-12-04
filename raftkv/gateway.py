@@ -51,9 +51,9 @@ HEAL_TASK_KEY = web.AppKey("heal_task", asyncio.Task)
 
 
 def _compute_dashboard_csp() -> str:
-    """Compute SHA-256 hashes of the dashboard's <style> and <script> blocks."""
-    with open(DASHBOARD, "r", encoding="utf-8") as f:
-        html = f.read()
+    """Compute SHA-256 hashes of the exact raw bytes of <style> and <script> blocks."""
+    with open(DASHBOARD, "rb") as f:
+        html = f.read().decode("utf-8")
     style_hashes = []
     for m in re.finditer(r"<style>(.*?)</style>", html, re.DOTALL):
         digest = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode("ascii")

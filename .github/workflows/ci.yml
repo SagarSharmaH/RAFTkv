@@ -12,14 +12,17 @@ on:
 jobs:
   fast-tests:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - run: pip install -r requirements.txt
       - name: Run fast unit & integration tests (excludes @pytest.mark.slow)
-        run: pytest -q -m "not slow" tests
+        run: python -m pytest -q -m "not slow" tests
 
   docker-demo-smoke:
     runs-on: ubuntu-latest
@@ -62,6 +65,6 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - name: Run slow tests
-        run: pytest -q -m slow tests
+        run: python -m pytest -q -m slow tests
       - name: Run standalone linearizability checker (60s)
         run: python tools/checker.py --duration 60 --clients 3 --seed 1 --snapshot-threshold 20
