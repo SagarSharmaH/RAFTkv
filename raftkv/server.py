@@ -90,15 +90,16 @@ def make_app(node: RaftNode) -> web.Application:
         return web.json_response({"key": key, "value": node.kv[key]})
 
     async def status(req):
-        return web.json_response(node.status())
+        summary = req.query.get("summary") == "1"
+        return web.json_response(node.status(summary=summary))
 
     async def crash(req):
         node.crash()
         return web.json_response({"ok": True})
 
     async def recover(req):
-        node.recover()
-        return web.json_response({"ok": True})
+        recovered = await asyncio.to_thread(node.recover)
+        return web.json_response({"ok": True, "recovered": recovered})
 
     async def partition(req):
         body = await req.json()

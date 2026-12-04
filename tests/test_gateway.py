@@ -13,14 +13,17 @@ from raftkv.gateway import make_gateway_app
 
 def _make_mock_node(state: dict):
     async def status(req):
-        return web.json_response({
+        summary = req.query.get("summary") == "1"
+        data = {
             "id": "n1",
             "role": state.get("role", "leader"),
             "down": state.get("down", False),
             "blocked_peers": state.get("blocked_peers", []),
             "keys": len(state["kv"]),
-            "kv": state["kv"],
-        })
+        }
+        if not summary:
+            data["kv"] = state["kv"]
+        return web.json_response(data)
 
     async def put_key(req):
         state["last_headers"] = dict(req.headers)
@@ -44,10 +47,13 @@ def _make_mock_node(state: dict):
         return web.json_response({"ok": True})
 
     async def recover(req):
+        state["recover_calls"] = state.get("recover_calls", 0) + 1
+        was_down = state["down"]
         state["down"] = False
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True, "recovered": was_down})
 
     async def partition(req):
+        state["partition_calls"] = state.get("partition_calls", 0) + 1
         body = await req.json()
         state["blocked_peers"] = [] if body.get("isolate") is False else ["n2"]
         return web.json_response({"ok": True})
@@ -202,5 +208,89 @@ def test_gateway_hardening_csp_xff_proxy_healthz_and_auto_heal():
                     assert r.status == 502
         finally:
             await bad_runner.cleanup()
+
+    asyncio.run(run())
+
+
+def test_heal_all_idempotent_summary_and_burst_latency():
+    """
+    Verify /status?summary=1, /cluster/status, selective /admin/heal-all,
+    idempotent node.recover(), and that 10x Heal All bursts never slow or
+    rate-limit /cluster/status?summary=1.
+    """
+    import os
+    import tempfile
+    import time
+    from raftkv.node import RaftNode
+
+    # 1. RaftNode.recover() is a no-op when healthy
+    with tempfile.TemporaryDirectory() as d:
+        n = RaftNode("n1", {}, d)
+        assert n.recover() is False
+        n.crash()
+        assert n.recover() is True
+        assert n.recover() is False
+        n._log_store.close()
+        n._lsm.close()
+
+    # 2. Gateway /cluster/status?summary=1 + selective /admin/heal-all + 10x burst
+    async def run():
+        s1 = {"kv": {"a": 1}, "role": "leader", "down": False, "blocked_peers": []}
+        s2 = {"kv": {"a": 1}, "role": "follower", "down": True, "blocked_peers": []}
+        s3 = {"kv": {"a": 1}, "role": "follower", "down": False, "blocked_peers": ["n1"]}
+        runners = []
+        urls = {}
+        for nid, st in (("n1", s1), ("n2", s2), ("n3", s3)):
+            r = web.AppRunner(_make_mock_node(st))
+            await r.setup()
+            site = web.TCPSite(r, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            urls[nid] = f"http://127.0.0.1:{port}"
+            runners.append(r)
+
+        gw_app = make_gateway_app(nodes=urls, demo_mode=True, admin_limit=5)
+        gw_runner = web.AppRunner(gw_app)
+        await gw_runner.setup()
+        gw_site = web.TCPSite(gw_runner, "127.0.0.1", 0)
+        await gw_site.start()
+        base = f"http://127.0.0.1:{gw_site._server.sockets[0].getsockname()[1]}"
+
+        try:
+            async with aiohttp.ClientSession() as s:
+                # /cluster/status?summary=1 omits kv
+                async with s.get(f"{base}/cluster/status?summary=1") as r:
+                    assert r.status == 200
+                    body = await r.json()
+                    assert set(body["nodes"].keys()) == {"/n1", "/n2", "/n3"}
+                    assert "kv" not in body["nodes"]["/n1"]
+
+                # Selective /admin/heal-all: only n2 recovered, only n3 reconnected, n1 untouched
+                async with s.post(f"{base}/admin/heal-all") as r:
+                    assert r.status == 200
+                    res = await r.json()
+                    assert res["recovered"] == ["n2"]
+                    assert res["reconnected"] == ["n3"]
+                assert s1.get("recover_calls", 0) == 0
+                assert s1.get("partition_calls", 0) == 0
+
+                # Burst 10x Heal All while polling /cluster/status?summary=1:
+                # /admin/heal-all hits admin_limit (429 after 5), but /cluster/status stays 200 & < 200ms
+                lats = []
+                for _ in range(10):
+                    t0 = time.perf_counter()
+                    hr, sr = await asyncio.gather(
+                        s.post(f"{base}/admin/heal-all"),
+                        s.get(f"{base}/cluster/status?summary=1"),
+                    )
+                    lats.append((time.perf_counter() - t0) * 1000.0)
+                    assert sr.status == 200
+                    await hr.release()
+                    await sr.release()
+                assert max(lats) < 200.0, f"Status burst max latency too high: {max(lats):.1f}ms"
+        finally:
+            await gw_runner.cleanup()
+            for r in runners:
+                await r.cleanup()
 
     asyncio.run(run())

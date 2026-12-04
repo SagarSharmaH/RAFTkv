@@ -231,6 +231,69 @@ def make_gateway_app(
             "demo_mode": demo_mode,
         })
 
+    async def cluster_status(req: web.Request):
+        """Aggregate /status from all nodes in parallel (never admin-rate-limited)."""
+        client = req.app[CLIENT_KEY]
+        qs = "?summary=1" if req.query.get("summary") == "1" else ""
+
+        async def fetch_one(nid: str, url: str):
+            try:
+                async with client.get(
+                    f"{url}/status{qs}", timeout=aiohttp.ClientTimeout(total=1.5)
+                ) as r:
+                    return f"/{nid}", (await r.json() if r.status == 200 else None)
+            except Exception:
+                return f"/{nid}", None
+
+        results = await asyncio.gather(*(fetch_one(nid, url) for nid, url in nodes.items()))
+        return web.json_response({"nodes": dict(results)})
+
+    async def heal_all(req: web.Request):
+        """Idempotent Heal All: counts as 1 admin hit and only touches unhealthy nodes."""
+        if demo_mode:
+            ip = _client_ip(req, trusted_proxy_hops)
+            if not admin_limiter.allow(ip):
+                return web.json_response({"error": "rate_limited"}, status=429)
+        client = req.app[CLIENT_KEY]
+
+        async def check_and_heal(nid: str, url: str):
+            rec, part = False, False
+            try:
+                async with client.get(
+                    f"{url}/status?summary=1", timeout=aiohttp.ClientTimeout(total=1.0)
+                ) as r:
+                    if r.status != 200:
+                        return nid, rec, part
+                    st = await r.json()
+            except Exception:
+                return nid, rec, part
+
+            if st.get("down"):
+                try:
+                    async with client.post(
+                        f"{url}/admin/recover", timeout=aiohttp.ClientTimeout(total=2.0)
+                    ) as rr:
+                        rec = rr.status == 200
+                except Exception:
+                    pass
+            if st.get("blocked_peers"):
+                try:
+                    async with client.post(
+                        f"{url}/admin/partition", json={"isolate": False},
+                        timeout=aiohttp.ClientTimeout(total=1.0),
+                    ) as pr:
+                        part = pr.status == 200
+                except Exception:
+                    pass
+            return nid, rec, part
+
+        res = await asyncio.gather(*(check_and_heal(nid, url) for nid, url in nodes.items()))
+        return web.json_response({
+            "ok": True,
+            "recovered": [nid for nid, r, _ in res if r],
+            "reconnected": [nid for nid, _, p in res if p],
+        })
+
     async def proxy(req: web.Request):
         nid = req.match_info["nid"]
         if nid not in nodes:
@@ -316,6 +379,8 @@ def make_gateway_app(
         web.get("/", dashboard),
         web.get("/healthz", healthz),
         web.get("/cluster", cluster_info),
+        web.get("/cluster/status", cluster_status),
+        web.post("/admin/heal-all", heal_all),
         web.route("*", "/{nid}/{tail:.*}", proxy),
         web.route("*", "/{nid}", proxy),
     ])

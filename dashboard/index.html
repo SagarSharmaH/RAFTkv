@@ -122,6 +122,9 @@
 <script>
 let urls = [];
 let state = {};
+let lastGood = {};
+let failCount = {};
+let pollTick = 0;
 let discovered = false;
 const seenRpc = new Set();
 const anims = [];
@@ -135,7 +138,7 @@ let expectedKV = {};
 let lastLeaderId = null;
 let stats = { writes: 0, committed: 0, lost: 0, failovers: 0 };
 
-async function j(u, opts = {}, ms = 700) {
+async function j(u, opts = {}, ms = 2500) {
   const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
   try { const r = await fetch(u, { ...opts, signal: c.signal });
         return { status: r.status, body: await r.json().catch(() => ({})) }; }
@@ -154,24 +157,58 @@ async function discover() {
   }
 }
 
-async function poll() {
+async function poll(forceFull = false) {
   if (!discovered) await discover();
   if (urls.length === 0) return;
-  const res = await Promise.all(urls.map(u => j(u + "/status")));
-  state = {};
+  const full = forceFull || (pollTick % 4 === 0);
+  pollTick++;
+  const qs = full ? "" : "?summary=1";
+  const isGateway = urls[0].startsWith("/");
+
+  let rawMap = {};
+  if (isGateway) {
+    const agg = await j("/cluster/status" + qs, {}, 2500);
+    if (agg && agg.status === 200 && agg.body && agg.body.nodes) {
+      rawMap = agg.body.nodes;
+    } else {
+      urls.forEach(u => { rawMap[u] = null; });
+    }
+  } else {
+    const res = await Promise.all(urls.map(u => j(u + "/status" + qs, {}, 2500)));
+    urls.forEach((u, i) => { rawMap[u] = (res[i] && res[i].status === 200) ? res[i].body : null; });
+  }
+
   const now = performance.now();
-  urls.forEach((u, i) => {
-    const s = res[i] ? res[i].body : null;
-    state[u] = s;
-    if (s && s.rpc_events) {
-      for (const e of s.rpc_events) {
-        if (!seenRpc.has(e.id)) {
-          seenRpc.add(e.id);
-          if (seenRpc.size > 400) { const first = seenRpc.values().next().value; seenRpc.delete(first); }
-          if (Date.now() / 1000 - e.t < 2.5) {
-            anims.push({ ...e, start: now, dur: e.hb ? 240 : 420 });
+  urls.forEach(u => {
+    const incoming = rawMap[u];
+    if (incoming) {
+      failCount[u] = 0;
+      const prev = lastGood[u] || {};
+      const merged = full ? incoming : {
+        ...prev, ...incoming,
+        kv: prev.kv || {}, events: prev.events || [],
+        log: prev.log || [], rpc_events: prev.rpc_events || [],
+      };
+      merged._stale = false;
+      lastGood[u] = merged;
+      state[u] = merged;
+      if (incoming.rpc_events) {
+        for (const e of incoming.rpc_events) {
+          if (!seenRpc.has(e.id)) {
+            seenRpc.add(e.id);
+            if (seenRpc.size > 400) { const first = seenRpc.values().next().value; seenRpc.delete(first); }
+            if (Date.now() / 1000 - e.t < 2.5) {
+              anims.push({ ...e, start: now, dur: e.hb ? 240 : 420 });
+            }
           }
         }
+      }
+    } else {
+      failCount[u] = (failCount[u] || 0) + 1;
+      if (failCount[u] < 3 && lastGood[u]) {
+        state[u] = { ...lastGood[u], _stale: true };
+      } else {
+        state[u] = null;
       }
     }
   });
@@ -219,7 +256,10 @@ function render() {
     const partBtn = part
       ? `<button class="ok" data-action="reconnect" data-idx="${i}">Reconnect</button>`
       : `<button class="warn" data-action="isolate" data-idx="${i}">Isolate</button>`;
-    const badge = part ? `<span class="badge">partitioned</span>` : "";
+    const badge = [
+      part ? `<span class="badge">partitioned</span>` : "",
+      s._stale ? `<span class="badge">stale</span>` : "",
+    ].join("");
     return `<div class="card ${cls}"><div class="role"><span>${label}</span>${badge}</div>
       <div class="name">${esc(s.id)} <span class="addr">${esc(addr)}</span></div>
       <div class="meta">term ${s.term} · log ${s.log_length} · committed ${s.commit_index} · keys ${s.keys}</div>
@@ -334,20 +374,37 @@ function drawTopo(now) {
 }
 requestAnimationFrame(drawTopo);
 
-async function act(i, what) { await j(urls[i] + "/admin/" + what, { method: "POST" }); poll(); }
+async function act(i, what) { await j(urls[i] + "/admin/" + what, { method: "POST" }); poll(true); }
 async function toggleIsolate(i, isolate) {
   await j(urls[i] + "/admin/partition", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ isolate })
   });
-  poll();
+  poll(true);
 }
 async function healAll() {
-  await Promise.all(urls.flatMap(u => [
-    j(u + "/admin/recover", { method: "POST" }),
-    j(u + "/admin/partition", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isolate: false }) })
-  ]));
-  poll();
+  const btn = document.getElementById("healBtn");
+  btn.disabled = true;
+  btn.textContent = "Healing...";
+  try {
+    if (urls.length > 0 && urls[0].startsWith("/")) {
+      await j("/admin/heal-all", { method: "POST" }, 4000);
+    } else {
+      const ops = [];
+      urls.forEach(u => {
+        const s = state[u];
+        if (!s || s.down) ops.push(j(u + "/admin/recover", { method: "POST" }, 4000));
+        if (!s || (s.blocked_peers || []).length > 0) {
+          ops.push(j(u + "/admin/partition", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isolate: false }) }, 4000));
+        }
+      });
+      await Promise.all(ops);
+    }
+    await poll(true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Heal All";
+  }
 }
 function onLatInput(v) { document.getElementById("latVal").textContent = v + " ms"; }
 async function setLatency(v) {
@@ -477,7 +534,7 @@ document.getElementById("nodes").addEventListener("click", e => {
   else if (action === "reconnect") toggleIsolate(idx, false);
 });
 
-setInterval(poll, 280); poll();
+setInterval(() => poll(false), 400); poll(true);
 </script>
 </body>
 </html>

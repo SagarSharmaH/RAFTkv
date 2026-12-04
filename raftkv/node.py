@@ -650,10 +650,12 @@ class RaftNode:
         self._pending_writes.clear()
         self.emit("CRASHED (volatile state lost)")
 
-    def recover(self):
-        self.down = False
+    def recover(self) -> bool:
+        """Idempotent recovery: no-op if node is already healthy."""
+        if not self.down:
+            return False
         # Close existing LSM & log handles (without flushing) to simulate losing volatile state,
-        # then reopen to recover from WAL + SSTables + raft.log.
+        # then reopen to recover from WAL + SSTables + raft.log while self.down is still True.
         self._log_store.close()
         self._lsm._wal.close()
         for sst in self._lsm._sstables:
@@ -661,10 +663,15 @@ class RaftNode:
         self._lsm = LSMTree(os.path.join(self._data_dir, "lsm"))
         self._load()  # restore persistent state and replay log
         self.deadline = self._new_deadline()
+        self.down = False
         self.emit(f"recovered, replayed {self.commit_index} entries, restored {len(self.kv)} keys")
+        return True
 
     def set_partition(self, blocked_peers):
-        self.blocked_peers = set(blocked_peers) & set(self.peers.keys())
+        new_blocked = set(blocked_peers) & set(self.peers.keys())
+        if new_blocked == self.blocked_peers:
+            return
+        self.blocked_peers = new_blocked
         if self.blocked_peers:
             self.emit(f"partitioned from {sorted(self.blocked_peers)}")
         else:
@@ -673,16 +680,21 @@ class RaftNode:
     def set_latency(self, ms):
         self.latency_ms = max(0, min(2000, int(ms)))
 
-    def status(self):
-        return {
+    def status(self, summary: bool = False):
+        base = {
             "id": self.id, "role": self.role, "term": self.term,
             "leader": self.leader_id, "down": self.down,
             "commit_index": self.commit_index, "last_applied": self.last_applied,
             "snapshot_index": self.snapshot_index,
             "log_length": self.last_log_index, "keys": len(self.kv),
-            "kv": dict(self.kv), "events": list(self.events),
-            "log": self.log[1:],
             "blocked_peers": sorted(self.blocked_peers),
             "latency_ms": self.latency_ms,
-            "rpc_events": list(self.rpc_events),
         }
+        if not summary:
+            base.update({
+                "kv": dict(self.kv),
+                "events": list(self.events),
+                "log": self.log[1:],
+                "rpc_events": list(self.rpc_events),
+            })
+        return base
